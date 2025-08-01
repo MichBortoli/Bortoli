@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Dashboard de Importação</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 20px; }
+#cards { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+.card { padding: 10px; border: 1px solid #ccc; border-radius: 4px; width: 180px; box-sizing: border-box; }
+canvas { max-width: 800px; margin: 20px 0; }
+</style>
+</head>
+<body>
+<h1>Dashboard de Importação</h1>
+<p>Carregue um arquivo Excel (.xlsx ou .xls) com as colunas: <em>Importador</em>, <em>Valor em U$S VNA</em>, <em>Kgs Brutos</em>, <em>Incidência</em> e <em>Ano</em>.</p>
+<input type="file" id="file-input" accept=".xlsx,.xls" />
+<div id="cards">
+  <div class="card"><strong>Valor total (U$S):</strong> <span id="totalValor">0</span></div>
+  <div class="card"><strong>Total de Kgs:</strong> <span id="totalKgs">0</span></div>
+  <div class="card"><strong>Média de incidência:</strong> <span id="mediaIncidencia">0</span></div>
+  <div class="card"><strong>Importadores únicos:</strong> <span id="importadoresUnicos">0</span></div>
+  <div class="card"><strong>Ano mais movimentado:</strong> <span id="anoMovimentado">-</span></div>
+</div>
+
+<canvas id="barChart"></canvas>
+<canvas id="pieChart"></canvas>
+<canvas id="lineChart"></canvas>
+<canvas id="stackedChart"></canvas>
+
+<!-- Bibliotecas locais necessárias. Faça o download e salve na pasta 'libs'. -->
+<script src="libs/xlsx.full.min.js"></script>
+<script src="libs/chart.umd.min.js"></script>
+<script>
+const fileInput = document.getElementById('file-input');
+fileInput.addEventListener('change', handleFile, false);
+
+function handleFile(event) {
+  const file = event.target.files[0];
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const data = new Uint8Array(e.target.result);
+    const workbook = XLSX.read(data, {type: 'array'});
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(sheet, {defval: 0});
+    renderDashboard(rows);
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function renderDashboard(rows) {
+  const totals = {
+    valor: 0,
+    kgs: 0,
+    incidencias: [],
+    importadoresSet: new Set(),
+    valorPorAno: {},
+    valorPorImportador: {},
+    kgPorImportador: {},
+    incidPorImportador: {}
+  };
+
+  rows.forEach(r => {
+    const importador = r['Importador'];
+    const valor = Number(r['Valor em U$S VNA'] || 0);
+    const kgs = Number(r['Kgs Brutos'] || 0);
+    const incidencia = Number(r['Incidência'] || r['Incidencia'] || 0);
+    const ano = r['Ano'];
+
+    totals.valor += valor;
+    totals.kgs += kgs;
+    totals.incidencias.push(incidencia);
+    totals.importadoresSet.add(importador);
+
+    totals.valorPorAno[ano] = (totals.valorPorAno[ano] || 0) + valor;
+    totals.valorPorImportador[importador] = (totals.valorPorImportador[importador] || 0) + valor;
+    totals.kgPorImportador[importador] = (totals.kgPorImportador[importador] || 0) + kgs;
+    totals.incidPorImportador[importador] = (totals.incidPorImportador[importador] || 0) + incidencia;
+  });
+
+  const mediaIncidencia = totals.incidencias.reduce((a,b)=>a+b,0) / (totals.incidencias.length || 1);
+  const anoMovimentado = Object.entries(totals.valorPorAno).sort((a,b)=>b[1]-a[1])[0]?.[0] || '-';
+
+  document.getElementById('totalValor').innerText = totals.valor.toFixed(2);
+  document.getElementById('totalKgs').innerText = totals.kgs.toFixed(2);
+  document.getElementById('mediaIncidencia').innerText = mediaIncidencia.toFixed(2);
+  document.getElementById('importadoresUnicos').innerText = totals.importadoresSet.size;
+  document.getElementById('anoMovimentado').innerText = anoMovimentado;
+
+  const topImportadores = Object.entries(totals.valorPorImportador)
+    .sort((a,b)=>b[1]-a[1])
+    .slice(0,10);
+  const barData = {
+    labels: topImportadores.map(i=>i[0]),
+    datasets: [{
+      label: 'Valor U$S VNA',
+      data: topImportadores.map(i=>i[1]),
+      backgroundColor: 'rgba(54,162,235,0.6)'
+    }]
+  };
+  createOrUpdateChart('barChart', 'bar', barData);
+
+  const pieData = {
+    labels: Object.keys(totals.incidPorImportador),
+    datasets: [{
+      data: Object.values(totals.incidPorImportador),
+      backgroundColor: Object.keys(totals.incidPorImportador).map((_,i)=>`hsl(${(i*40)%360},70%,60%)`)
+    }]
+  };
+  createOrUpdateChart('pieChart', 'pie', pieData);
+
+  const anos = Object.keys(totals.valorPorAno).sort();
+  const lineData = {
+    labels: anos,
+    datasets: [{
+      label: 'Valor U$S VNA',
+      data: anos.map(a => totals.valorPorAno[a]),
+      borderColor: 'rgba(75,192,192,1)',
+      fill: false
+    }]
+  };
+  createOrUpdateChart('lineChart', 'line', lineData);
+
+  const stackedLabels = Object.keys(totals.valorPorImportador);
+  const stackedData = {
+    labels: stackedLabels,
+    datasets: [{
+      label: 'Kgs Brutos',
+      data: stackedLabels.map(l=>totals.kgPorImportador[l]),
+      backgroundColor: 'rgba(255,99,132,0.6)'
+    },{
+      label: 'U$S VNA',
+      data: stackedLabels.map(l=>totals.valorPorImportador[l]),
+      backgroundColor: 'rgba(255,206,86,0.6)'
+    }]
+  };
+  createOrUpdateChart('stackedChart', 'bar', stackedData, {scales:{x:{stacked:true},y:{stacked:true}}});
+}
+
+function createOrUpdateChart(id, type, data, options={}) {
+  if (window[id]) window[id].destroy();
+  const ctx = document.getElementById(id).getContext('2d');
+  window[id] = new Chart(ctx, {type, data, options});
+}
+</script>
+</body>
+</html>
